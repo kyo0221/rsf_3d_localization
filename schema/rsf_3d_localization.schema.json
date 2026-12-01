@@ -202,6 +202,12 @@
           "default": 5,
           "minimum": 1
         },
+        "gnss_init_min_fixes": {
+          "type": "integer",
+          "description": "Minimum RTK fixes weighted before GNSS initialization can finish.",
+          "default": 5,
+          "minimum": 1
+        },
         "motion_along": {
           "type": "number",
           "description": "Along-track motion noise per travelled metre.",
@@ -449,6 +455,71 @@
           "description": "Standard deviation of the zero lateral and vertical body velocity constraint [m/s].",
           "default": 0.7
         },
+        "scan_timeout": {
+          "type": "number",
+          "description": "Time without point clouds after which the pose is propagated with IMU, wheel and GNSS only [s].",
+          "default": 0.5
+        },
+        "heading_check_distance": {
+          "type": "number",
+          "description": "RTK track length used to check the heading while driving straight [m].",
+          "default": 2.0
+        },
+        "heading_check_window": {
+          "type": "number",
+          "description": "Maximum time span of the RTK track used for the heading check [s].",
+          "default": 6.0
+        },
+        "heading_check_angle": {
+          "type": "number",
+          "description": "Heading difference from the RTK track regarded as wrong [rad].",
+          "default": 0.5
+        },
+        "heading_check_turn": {
+          "type": "number",
+          "description": "Maximum heading change within the track for the check to apply [rad].",
+          "default": 0.15
+        },
+        "heading_check_speed_tolerance": {
+          "type": "number",
+          "description": "Maximum difference between the RTK track speed and the wheel speed [m/s].",
+          "default": 0.3
+        },
+        "stationary_speed": {
+          "type": "number",
+          "description": "Wheel speed below which the robot is regarded as stopped [m/s].",
+          "default": 0.02
+        },
+        "stationary_time": {
+          "type": "number",
+          "description": "Time the wheel speed must stay below stationary_speed before stationary updates start [s].",
+          "default": 0.5
+        },
+        "stationary_period": {
+          "type": "number",
+          "description": "Period of the zero velocity and gravity updates [s].",
+          "default": 0.1
+        },
+        "zero_velocity_sigma": {
+          "type": "number",
+          "description": "Standard deviation of the zero velocity update while stopped [m/s].",
+          "default": 0.02
+        },
+        "zero_yaw_rate_sigma": {
+          "type": "number",
+          "description": "Standard deviation of the zero yaw rate update on the gyro bias while stopped and not turning [rad/s].",
+          "default": 0.02
+        },
+        "gravity_sigma": {
+          "type": "number",
+          "description": "Standard deviation of the accelerometer gravity direction update while stopped [m/s^2].",
+          "default": 0.1
+        },
+        "gravity_sigma_moving": {
+          "type": "number",
+          "description": "Standard deviation of the gravity direction update while moving [m/s^2] (0 disables).",
+          "default": 0.5
+        },
         "wheel_speed_sigma": {
           "type": "number",
           "description": "Standard deviation of the wheel forward speed [m/s].",
@@ -681,6 +752,7 @@
         "gnss_init_particle_count",
         "gnss_init_concentration",
         "gnss_init_min_updates",
+        "gnss_init_min_fixes",
         "motion_along",
         "motion_along_time",
         "motion_lateral",
@@ -719,6 +791,19 @@
         "sigma_gyro_bias",
         "sigma_wheel_scale",
         "lateral_sigma",
+        "scan_timeout",
+        "heading_check_distance",
+        "heading_check_window",
+        "heading_check_angle",
+        "heading_check_turn",
+        "heading_check_speed_tolerance",
+        "stationary_speed",
+        "stationary_time",
+        "stationary_period",
+        "zero_velocity_sigma",
+        "zero_yaw_rate_sigma",
+        "gravity_sigma",
+        "gravity_sigma_moving",
         "wheel_speed_sigma",
         "wheel_speed_gate",
         "wheel_max_speed",

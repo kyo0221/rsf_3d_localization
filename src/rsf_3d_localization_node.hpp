@@ -76,6 +76,11 @@ struct GnssSample
   bool fix;
 };
 
+struct TrackPoint
+{
+  double stamp, x, y, yaw, speed;
+};
+
 struct Params
 {
   std::string map_path, map_frame, odom_frame, base_frame;
@@ -83,7 +88,7 @@ struct Params
   int field_threads, particle_count, max_points;
   Pose6 initial_pose;
   bool gnss_initialize;
-  int gnss_init_particle_count, gnss_init_min_updates;
+  int gnss_init_particle_count, gnss_init_min_updates, gnss_init_min_fixes;
   double gnss_init_concentration;
   PoseSpread initial_spread, fix_reset_spread, expand_spread;
   MotionNoise motion;  // 初期化の探索中 (停止中も時間で更新する)
@@ -101,6 +106,11 @@ struct Params
   int imu_decimation;
   EskfNoise noise;
   double lateral_sigma;
+  double scan_timeout;
+  double heading_check_distance, heading_check_window, heading_check_angle, heading_check_turn;
+  double heading_check_speed_tolerance;
+  double stationary_speed, stationary_time, stationary_period;
+  double zero_velocity_sigma, zero_yaw_rate_sigma, gravity_sigma, gravity_sigma_moving;
   double wheel_speed_sigma, wheel_speed_gate, wheel_max_speed, wheel_timeout;
   double gnss_origin_lat, gnss_origin_lon, gnss_time_offset, gnss_max_variance, gnss_sigma_xy, gnss_sigma_z, gnss_gate;
   double particle_fix_sigma_xy, particle_fix_sigma_z, particle_fix_outlier;
@@ -133,6 +143,17 @@ private:
   std::deque<double> wheel_speeds_;
   double wheel_received_ = -1e18;
   double wheel_stamp_ = -1.0;
+  double wheel_moving_time_ = -1e18;
+  double wheel_turning_time_ = -1e18;
+  double wheel_last_speed_ = 0.0;
+  double last_scan_time_ = -1e18;
+  double last_dead_reckon_ = -1e18;
+  int gnss_disagree_ = 0;
+  std::deque<TrackPoint> heading_track_;
+  Eigen::Vector3d still_acc_ = Eigen::Vector3d::Zero();
+  double still_yaw_rate_ = 0.0;
+  double still_time_ = -1e18;
+  int still_samples_ = 0;
   double wheel_distance_ = 0.0;  // 前回の粒子の更新からの車輪の走行距離
   std::optional<Pose6> pending_pose_;
   bool initialized_ = false;
@@ -140,6 +161,8 @@ private:
   Transform search_odom_;
   double search_time_ = 0.0;
   int search_updates_ = 0;
+  int search_fixes_ = 0;
+  Vec3 search_fix_{};
   double filter_time_ = 0.0;
   Eigen::Vector3d last_gyro_ = Eigen::Vector3d::Zero(), last_acc_ = Eigen::Vector3d::Zero();
   int rejects_ = 0, low_streak_ = 0, gnss_rejects_ = 0, fix_misses_ = 0, wheel_rejects_ = 0;
@@ -193,6 +216,11 @@ private:
   void advance(double t);
   void predict_step(const Eigen::Vector3d& gyro, const Eigen::Vector3d& acc, double t, double dt);
   void update_wheel();
+  void update_stationary(const Eigen::Vector3d& acc, const Eigen::Vector3d& gyro, double t);
+  void check_heading(const GnssSample& sample);
+  void dead_reckon();
+  bool stopped() const;
+  Pose6 pose_at_antenna(Pose6 pose, double x, double y) const;
   bool wheel_fresh() const;
   void update_gnss(double t);
   void update_particles(double t);

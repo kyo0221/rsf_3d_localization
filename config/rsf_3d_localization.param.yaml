@@ -33,6 +33,7 @@
     gnss_init_particle_count: 3000
     gnss_init_concentration: 0.995
     gnss_init_min_updates: 5
+    gnss_init_min_fixes: 5
     motion_along: 0.1
     motion_along_time: 0.4
     motion_lateral: 0.05
@@ -72,6 +73,19 @@
     sigma_gyro_bias: 0.0001
     sigma_wheel_scale: 0.002
     lateral_sigma: 0.7
+    scan_timeout: 0.5
+    heading_check_distance: 2.0
+    heading_check_window: 6.0
+    heading_check_angle: 0.5
+    heading_check_turn: 0.15
+    heading_check_speed_tolerance: 0.3
+    stationary_speed: 0.02
+    stationary_time: 0.5
+    stationary_period: 0.1
+    zero_velocity_sigma: 0.02
+    zero_yaw_rate_sigma: 0.02
+    gravity_sigma: 0.1
+    gravity_sigma_moving: 0.5
     wheel_speed_sigma: 0.3
     wheel_speed_gate: 9.0
     wheel_max_speed: 2.2

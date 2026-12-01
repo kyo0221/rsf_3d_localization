@@ -66,3 +66,62 @@ TEST(Eskf, SpeedUpdateSetsVelocity)
     eskf.update_forward_speed(1.0, 0.1, 0.0, false);
   EXPECT_NEAR(eskf.forward_speed(), 1.0, 0.1);
 }
+
+TEST(Eskf, GravityUpdateRemovesTiltError)
+{
+  Eskf eskf;
+  eskf.reset(to_transform(Pose6{ 0.0, 0.0, 0.0, 0.0, 0.3, 0.5 }), 0.0);
+  for (int i = 0; i < 2000; i++)
+  {
+    eskf.predict(Eigen::Vector3d::Zero(), Eigen::Vector3d(0.0, 0.0, 9.80), 0.005, EskfNoise{});
+    if (i % 20 == 0)
+      eskf.update_gravity(Eigen::Vector3d(0.0, 0.0, 9.80), 0.1);
+  }
+  Pose6 p = to_pose(eskf.pose());
+  EXPECT_NEAR(p.pitch, 0.0, 0.02);
+  EXPECT_NEAR(p.yaw, 0.5, 1e-3);
+}
+
+TEST(Eskf, StationaryUpdatesStopGyroBiasRunaway)
+{
+  Eskf eskf;
+  eskf.reset(to_transform(Pose6{ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }), 0.0);
+  for (int i = 0; i < 2000; i++)
+  {
+    Eigen::Vector3d gyro(0.0, i < 600 ? 0.3 : 0.0, 0.0);
+    eskf.predict(gyro, Eigen::Vector3d(0.0, 0.0, 9.80), 0.005, EskfNoise{});
+    if (i % 20 == 0)
+    {
+      eskf.update_zero_velocity(0.02);
+      eskf.update_gravity(Eigen::Vector3d(0.0, 0.0, 9.80), 0.1);
+    }
+  }
+  Pose6 p = to_pose(eskf.pose());
+  EXPECT_NEAR(p.x, 0.0, 0.1);
+  EXPECT_NEAR(p.z, 0.0, 0.1);
+  EXPECT_NEAR(p.pitch, 0.0, 0.05);
+  EXPECT_NEAR(eskf.forward_speed(), 0.0, 0.05);
+}
+
+TEST(Eskf, GnssPositionDoesNotRotateHeading)
+{
+  Eskf eskf;
+  eskf.reset(to_transform(Pose6{ 0.0, 0.0, 0.0, 0.0, 0.0, 0.5 }), 0.0);
+  Eigen::Vector3d lever(-0.1061, 0.1254, 0.0);
+  for (int i = 0; i < 100; i++)
+    eskf.update_position(Eigen::Vector3d(0.05, -0.04, 0.0), lever, 0.05, 0.15, 0.0, false);
+  EXPECT_NEAR(to_pose(eskf.pose()).yaw, 0.5, 1e-6);
+}
+
+TEST(Eskf, ZeroYawRateRemovesGyroBiasDrift)
+{
+  Eskf eskf;
+  eskf.reset(to_transform(Pose6{ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }), 0.0);
+  for (int i = 0; i < 28000; i++)
+  {
+    eskf.predict(Eigen::Vector3d(0.0, 0.0, 0.005), Eigen::Vector3d(0.0, 0.0, 9.80), 0.005, EskfNoise{});
+    if (i % 20 == 0)
+      eskf.update_zero_yaw_rate(0.005, 0.02);
+  }
+  EXPECT_NEAR(to_pose(eskf.pose()).yaw, 0.0, 0.1);
+}

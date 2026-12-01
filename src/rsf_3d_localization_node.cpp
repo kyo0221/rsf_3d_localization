@@ -152,6 +152,7 @@ void Rsf3dLocalization::init_particle_param()
   params_.gnss_init_particle_count = this->declare_parameter<int>("gnss_init_particle_count");
   params_.gnss_init_concentration = this->declare_parameter<double>("gnss_init_concentration");
   params_.gnss_init_min_updates = this->declare_parameter<int>("gnss_init_min_updates");
+  params_.gnss_init_min_fixes = this->declare_parameter<int>("gnss_init_min_fixes");
   params_.motion.along = this->declare_parameter<double>("motion_along");
   params_.motion.along_time = this->declare_parameter<double>("motion_along_time");
   params_.motion.lateral = this->declare_parameter<double>("motion_lateral");
@@ -209,6 +210,19 @@ void Rsf3dLocalization::init_filter_param()
   params_.noise.gyro_bias = this->declare_parameter<double>("sigma_gyro_bias");
   params_.noise.wheel_scale = this->declare_parameter<double>("sigma_wheel_scale");
   params_.lateral_sigma = this->declare_parameter<double>("lateral_sigma");
+  params_.scan_timeout = this->declare_parameter<double>("scan_timeout");
+  params_.heading_check_distance = this->declare_parameter<double>("heading_check_distance");
+  params_.heading_check_window = this->declare_parameter<double>("heading_check_window");
+  params_.heading_check_angle = this->declare_parameter<double>("heading_check_angle");
+  params_.heading_check_turn = this->declare_parameter<double>("heading_check_turn");
+  params_.heading_check_speed_tolerance = this->declare_parameter<double>("heading_check_speed_tolerance");
+  params_.stationary_speed = this->declare_parameter<double>("stationary_speed");
+  params_.stationary_time = this->declare_parameter<double>("stationary_time");
+  params_.stationary_period = this->declare_parameter<double>("stationary_period");
+  params_.zero_velocity_sigma = this->declare_parameter<double>("zero_velocity_sigma");
+  params_.zero_yaw_rate_sigma = this->declare_parameter<double>("zero_yaw_rate_sigma");
+  params_.gravity_sigma = this->declare_parameter<double>("gravity_sigma");
+  params_.gravity_sigma_moving = this->declare_parameter<double>("gravity_sigma_moving");
   params_.wheel_speed_sigma = this->declare_parameter<double>("wheel_speed_sigma");
   params_.wheel_speed_gate = this->declare_parameter<double>("wheel_speed_gate");
   params_.wheel_max_speed = this->declare_parameter<double>("wheel_max_speed");
@@ -360,6 +374,34 @@ void Rsf3dLocalization::on_imu(const sensor_msgs::msg::Imu::SharedPtr msg)
   while (imu_recent_.size() > 1 && imu_recent_.front().stamp < sample.stamp - 1.0)
     imu_recent_.pop_front();
   process_scans();
+  if (initialized_ && scan_queue_.empty() && sample.stamp - last_scan_time_ > params_.scan_timeout &&
+      sample.stamp - last_dead_reckon_ >= 0.1)
+    dead_reckon();
+}
+
+void Rsf3dLocalization::dead_reckon()
+{
+  // 点群が途切れている間も IMU・車輪・GNSS で ESKF を進めて出力を続ける
+  Transform odom_base;
+  double t;
+  try
+  {
+    auto tf = tf_buffer_->lookupTransform(params_.odom_frame, params_.base_frame, tf2::TimePointZero);
+    t = rclcpp::Time(tf.header.stamp).seconds();
+    odom_base = from_msg(tf.transform);
+  }
+  catch (const tf2::TransformException&)
+  {
+    return;
+  }
+  last_dead_reckon_ = imu_recent_.back().stamp;
+  if (t <= filter_time_ || t > imu_recent_.back().stamp)
+    return;
+  RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000, "no point cloud for %.1f s, dead reckoning",
+                       t - last_scan_time_);
+  advance(t);
+  update_output(t);
+  publish(rclcpp::Time(static_cast<int64_t>(t * 1e9), this->get_clock()->get_clock_type()), odom_base);
 }
 
 void Rsf3dLocalization::on_gnss(const sensor_msgs::msg::NavSatFix::SharedPtr msg)
@@ -384,6 +426,11 @@ void Rsf3dLocalization::on_wheel(const nav_msgs::msg::Odometry::SharedPtr msg)
   while (wheel_speeds_.size() > 50)
     wheel_speeds_.pop_front();
   wheel_received_ = this->now().seconds();
+  wheel_last_speed_ = speed;
+  if (std::fabs(speed) >= params_.stationary_speed)
+    wheel_moving_time_ = wheel_received_;
+  if (std::fabs(msg->twist.twist.angular.z) >= params_.stationary_speed)
+    wheel_turning_time_ = wheel_received_;
   double stamp = stamp_of(msg->header.stamp), dt = stamp - wheel_stamp_;
   if (wheel_stamp_ >= 0.0 && dt > 0.0 && dt < 0.5)
     wheel_distance_ += speed * dt;
@@ -430,6 +477,8 @@ void Rsf3dLocalization::process_scans()
     if (latest < scan.stamp && scan_queue_.back().stamp - scan.stamp < params_.imu_wait)
       return;
     scan_queue_.pop_front();
+    bool resumed = scan.stamp - last_scan_time_ > params_.scan_timeout;
+    last_scan_time_ = scan.stamp;
     if (pending_pose_ && !initialize(scan.stamp))
       continue;
     if (!initialized_)
@@ -442,6 +491,14 @@ void Rsf3dLocalization::process_scans()
       continue;
     }
     advance(scan.stamp);
+    if (resumed)
+    {
+      particles_.reset(eskf_.pose(), params_.particle_count, params_.initial_spread, 1U);
+      particle_shadow_ = shadow_;
+      wheel_distance_ = 0.0;
+      last_update_time_ = scan.stamp;
+      clouds_.clear();
+    }
     accumulate_cloud(scan, shadow_);
     update_particles(scan.stamp);
     update_output(scan.stamp);
@@ -460,9 +517,17 @@ bool Rsf3dLocalization::lookup_transforms(const sensor_msgs::msg::PointCloud2& m
                          msg.header.frame_id.c_str(), params_.base_frame.c_str(), params_.odom_frame.c_str());
     return false;
   }
-  base_sensor =
-      from_msg(tf_buffer_->lookupTransform(params_.base_frame, msg.header.frame_id, tf2::TimePointZero).transform);
-  odom_base = from_msg(tf_buffer_->lookupTransform(params_.odom_frame, params_.base_frame, stamp).transform);
+  try
+  {
+    base_sensor =
+        from_msg(tf_buffer_->lookupTransform(params_.base_frame, msg.header.frame_id, tf2::TimePointZero).transform);
+    odom_base = from_msg(tf_buffer_->lookupTransform(params_.odom_frame, params_.base_frame, stamp).transform);
+  }
+  catch (const tf2::TransformException& e)
+  {
+    RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000, "transform lookup failed: %s", e.what());
+    return false;
+  }
   return true;
 }
 
@@ -547,6 +612,7 @@ void Rsf3dLocalization::start_search(double t, const Transform& odom_base)
   search_odom_ = odom_base;
   search_time_ = t;
   search_updates_ = 0;
+  search_fixes_ = 0;
   searching_ = true;
   RCLCPP_INFO(this->get_logger(), "gnss initialization started at %.2f %.2f", center.x, center.y);
 }
@@ -567,17 +633,23 @@ void Rsf3dLocalization::step_search(double t, const Transform& odom_base)
   for (; !gnss_queue_.empty() && gnss_queue_.front().stamp <= t; gnss_queue_.pop_front())
   {
     const GnssSample& sample = gnss_queue_.front();
-    if (sample.fix)
-      particles_.weight_position(to_vec(sample.position), lever, params_.particle_fix_sigma_xy,
-                                 params_.particle_fix_sigma_z, params_.particle_fix_outlier);
+    if (!sample.fix)
+      continue;
+    particles_.weight_position(to_vec(sample.position), lever, params_.particle_fix_sigma_xy,
+                               params_.particle_fix_sigma_z, params_.particle_fix_outlier);
+    search_fixes_++;
+    search_fix_ = to_vec(sample.position);
   }
   particles_.resample(params_.resample_ratio);
   publish_particles(rclcpp::Time(static_cast<int64_t>(t * 1e9), this->get_clock()->get_clock_type()));
   ParticleEstimate estimate = particles_.estimate(params_.cluster_radius);
-  if (++search_updates_ < params_.gnss_init_min_updates ||
+  if (++search_updates_ < params_.gnss_init_min_updates || search_fixes_ < params_.gnss_init_min_fixes ||
       particles_.yaw_concentration() < params_.gnss_init_concentration || estimate.mass < params_.mass_threshold)
     return;
   Pose6 pose = to_pose(estimate.pose);
+  Pose6 at_fix = pose_at_antenna(pose, search_fix_[0], search_fix_[1]);
+  if (std::hypot(at_fix.x - pose.x, at_fix.y - pose.y) > params_.fix_reset_radius)
+    pose = at_fix;
   RCLCPP_INFO(this->get_logger(), "gnss initialization converged at %.2f %.2f yaw %.3f after %d updates", pose.x,
               pose.y, pose.yaw, search_updates_);
   pending_pose_ = pose;
@@ -666,6 +738,7 @@ void Rsf3dLocalization::predict_step(const Eigen::Vector3d& gyro, const Eigen::V
   while (position_history_.size() > 1 && position_history_.front().stamp < t - 2.0)
     position_history_.pop_front();
   eskf_.update_lateral_constraint(params_.lateral_sigma);
+  update_stationary(acc, gyro, t);
   update_gnss(t);
   update_wheel();
 }
@@ -690,6 +763,80 @@ void Rsf3dLocalization::update_wheel()
   }
 }
 
+bool Rsf3dLocalization::stopped() const
+{
+  return wheel_fresh() && this->now().seconds() - wheel_moving_time_ >= params_.stationary_time;
+}
+
+Pose6 Rsf3dLocalization::pose_at_antenna(Pose6 pose, double x, double y) const
+{
+  Vec3 offset = mul(to_transform(pose).r, to_vec(params_.gnss_lever));
+  pose.x = x - offset[0];
+  pose.y = y - offset[1];
+  return pose;
+}
+
+void Rsf3dLocalization::update_stationary(const Eigen::Vector3d& acc, const Eigen::Vector3d& gyro, double t)
+{
+  // 停止中は速度 0・ヨー角速度 0・重力方向で拘束し, ジャイロの偏りによる傾き・向き・速度の暴走を防ぐ
+  still_acc_ += acc;
+  still_yaw_rate_ += gyro.z();
+  still_samples_++;
+  if (t - still_time_ < params_.stationary_period)
+    return;
+  Eigen::Vector3d acc_mean = still_acc_ / still_samples_;
+  double yaw_rate = still_yaw_rate_ / still_samples_;
+  still_acc_.setZero();
+  still_yaw_rate_ = 0.0;
+  still_samples_ = 0;
+  still_time_ = t;
+  bool still = stopped();
+  if (still)
+  {
+    eskf_.update_zero_velocity(params_.zero_velocity_sigma);
+    if (this->now().seconds() - wheel_turning_time_ >= params_.stationary_time)
+      eskf_.update_zero_yaw_rate(yaw_rate, params_.zero_yaw_rate_sigma);
+  }
+  double sigma = still ? params_.gravity_sigma : params_.gravity_sigma_moving;
+  if (sigma > 0.0)
+    eskf_.update_gravity(acc_mean, sigma);
+}
+
+void Rsf3dLocalization::check_heading(const GnssSample& sample)
+{
+  // 直進中の RTK の軌跡が車輪の速度と合い, 推定の向きと食い違うなら, 軌跡の向きで初期化し直す
+  double yaw = to_pose(eskf_.pose()).yaw;
+  heading_track_.push_back({ sample.stamp, sample.position.x(), sample.position.y(), yaw, wheel_last_speed_ });
+  while (sample.stamp - heading_track_.front().stamp > params_.heading_check_window)
+    heading_track_.pop_front();
+  const TrackPoint& first = heading_track_.front();
+  double dx = sample.position.x() - first.x, dy = sample.position.y() - first.y;
+  if (std::hypot(dx, dy) < params_.heading_check_distance)
+    return;
+  bool consistent = true;
+  double speed = 0.0;
+  for (size_t i = 0; i + 1 < heading_track_.size() && consistent; i++)
+  {
+    const TrackPoint &a = heading_track_[i], &b = heading_track_[i + 1];
+    speed += a.speed;
+    double dt = b.stamp - a.stamp;
+    consistent = std::fabs(std::remainder(a.yaw - yaw, 2.0 * M_PI)) <= params_.heading_check_turn &&
+                 std::fabs(std::hypot(b.x - a.x, b.y - a.y) - std::fabs(a.speed) * dt) <=
+                     params_.heading_check_speed_tolerance * dt + 0.1;
+  }
+  double track = std::atan2(dy, dx) + (speed < 0.0 ? M_PI : 0.0);
+  heading_track_.pop_front();
+  double diff = std::remainder(track - yaw, 2.0 * M_PI);
+  if (!consistent || std::fabs(diff) <= params_.heading_check_angle)
+    return;
+  heading_track_.clear();
+  Pose6 pose = to_pose(eskf_.pose());
+  pose.yaw = track;
+  pending_pose_ = pose_at_antenna(pose, sample.position.x(), sample.position.y());
+  RCLCPP_WARN(this->get_logger(), "heading differs from the gnss track by %.2f rad, reset at %.2f %.2f yaw %.3f", diff,
+              pending_pose_->x, pending_pose_->y, track);
+}
+
 void Rsf3dLocalization::update_gnss(double t)
 {
   while (!gnss_queue_.empty() && gnss_queue_.front().stamp <= t)
@@ -706,6 +853,15 @@ void Rsf3dLocalization::update_gnss(double t)
     double nis = eskf_.update_position(sample.position, params_.gnss_lever, params_.gnss_sigma_xy, params_.gnss_sigma_z,
                                        params_.gnss_gate, gnss_rejects_ >= 2);
     gnss_rejects_ = nis > 0.0 ? gnss_rejects_ + 1 : 0;
+    gnss_disagree_ = std::fabs(nis) > params_.gnss_gate ? gnss_disagree_ + 1 : 0;
+    check_heading(sample);
+    if (gnss_disagree_ > params_.fix_reset_count && !pending_pose_ && stopped())
+    {
+      // 停止中は粒子を更新せず fix reset が出ないので, Fix と食い違い続けたら Fix の位置で初期化し直す
+      pending_pose_ = pose_at_antenna(to_pose(eskf_.pose()), sample.position.x(), sample.position.y());
+      gnss_rejects_ = gnss_disagree_ = 0;
+      RCLCPP_INFO(this->get_logger(), "fix reset while stopped at %.2f %.2f", pending_pose_->x, pending_pose_->y);
+    }
   }
 }
 

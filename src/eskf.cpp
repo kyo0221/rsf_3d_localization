@@ -157,12 +157,40 @@ void Eskf::update_lateral_constraint(double sigma)
   correct<2>(h, residual, noise, 0.0, false);
 }
 
+void Eskf::update_zero_velocity(double sigma)
+{
+  Eigen::Matrix<double, 3, kDim> h = Eigen::Matrix<double, 3, kDim>::Zero();
+  h.block<3, 3>(0, 3) = Matrix3d::Identity();
+  Vector3d residual = -v_;
+  Matrix3d noise = Matrix3d::Identity() * sigma * sigma;
+  correct<3>(h, residual, noise, 0.0, false);
+}
+
+void Eskf::update_zero_yaw_rate(double gyro_z, double sigma)
+{
+  Eigen::Matrix<double, 1, kDim> h = Eigen::Matrix<double, 1, kDim>::Zero();
+  h(0, 11) = 1.0;
+  Eigen::Matrix<double, 1, 1> residual, noise;
+  residual << gyro_z - gyro_bias_.z();
+  noise << sigma * sigma;
+  correct<1>(h, residual, noise, 0.0, false);
+}
+
+void Eskf::update_gravity(const Vector3d& acc, double sigma)
+{
+  Vector3d expected = r_.transpose() * -kGravity;
+  Eigen::Matrix<double, 3, kDim> h = Eigen::Matrix<double, 3, kDim>::Zero();
+  h.block<3, 3>(0, 6) = skew(expected);
+  Vector3d residual = acc - (expected + acc_bias_);
+  Matrix3d noise = Matrix3d::Identity() * sigma * sigma;
+  correct<3>(h, residual, noise, 0.0, false);
+}
+
 double Eskf::update_position(const Vector3d& measured, const Vector3d& lever, double sigma_xy, double sigma_z,
                              double gate, bool inflate)
 {
   Eigen::Matrix<double, 3, kDim> h = Eigen::Matrix<double, 3, kDim>::Zero();
   h.block<3, 3>(0, 0) = Matrix3d::Identity();
-  h.block<3, 3>(0, 6) = -r_ * skew(lever);
   Vector3d residual = measured - (p_ + r_ * lever);
   Matrix3d noise = Vector3d(sigma_xy * sigma_xy, sigma_xy * sigma_xy, sigma_z * sigma_z).asDiagonal();
   return correct<3>(h, residual, noise, gate, inflate);
