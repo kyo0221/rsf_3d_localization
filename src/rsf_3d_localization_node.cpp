@@ -242,6 +242,7 @@ void Rsf3dLocalization::init_gnss_param()
   }
   params_.gnss_time_offset = this->declare_parameter<double>("gnss_time_offset");
   params_.gnss_max_variance = this->declare_parameter<double>("gnss_max_variance");
+  params_.gnss_max_height_error = this->declare_parameter<double>("gnss_max_height_error");
   params_.gnss_sigma_xy = this->declare_parameter<double>("gnss_sigma_xy");
   params_.gnss_sigma_z = this->declare_parameter<double>("gnss_sigma_z");
   params_.gnss_gate = this->declare_parameter<double>("gnss_gate");
@@ -413,8 +414,30 @@ void Rsf3dLocalization::on_gnss(const sensor_msgs::msg::NavSatFix::SharedPtr msg
              msg->position_covariance[0] <= params_.gnss_max_variance;
   Eigen::Vector3d position((msg->longitude - params_.gnss_origin_lon) * M_PI / 180.0 * gnss_n_,
                            (msg->latitude - params_.gnss_origin_lat) * M_PI / 180.0 * gnss_m_, msg->altitude);
-  gnss_queue_.push_back(
-      { stamp_of(msg->header.stamp) - params_.gnss_time_offset, position + params_.gnss_offset, fix });
+  position += params_.gnss_offset;
+  if (fix && !height_consistent(position))
+    fix = false;
+  gnss_queue_.push_back({ stamp_of(msg->header.stamp) - params_.gnss_time_offset, position, fix });
+}
+
+bool Rsf3dLocalization::height_consistent(const Eigen::Vector3d& position)
+{
+  // 整数値バイアスを誤った Fix は分散が小さいまま水平に数 m, 高さにはそれ以上ずれる.
+  // 地図の地面 (無ければ推定の高さ) と合わない Fix は Float と同じ扱いに落とす
+  if (params_.gnss_max_height_error <= 0.0)
+    return true;
+  std::optional<double> reference = ground_height(position.x(), position.y());
+  if (!reference && initialized_)
+    reference = eskf_.pose().t[2];
+  if (!reference)
+    return true;
+  double error = position.z() - params_.gnss_lever.z() - *reference;
+  if (std::fabs(error) <= params_.gnss_max_height_error)
+    return true;
+  RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
+                       "fix at %.2f %.2f is %.2f m off the map height, treated as float", position.x(), position.y(),
+                       error);
+  return false;
 }
 
 void Rsf3dLocalization::on_wheel(const nav_msgs::msg::Odometry::SharedPtr msg)
@@ -857,12 +880,31 @@ void Rsf3dLocalization::update_gnss(double t)
     check_heading(sample);
     if (gnss_disagree_ > params_.fix_reset_count && !pending_pose_ && stopped())
     {
-      // 停止中は粒子を更新せず fix reset が出ないので, Fix と食い違い続けたら Fix の位置で初期化し直す
-      pending_pose_ = pose_at_antenna(to_pose(eskf_.pose()), sample.position.x(), sample.position.y());
+      // 停止中は粒子を更新せず fix reset が出ないので, Fix と食い違い続けたら Fix の位置で初期化し直す.
+      // ただし今の位置で点群が地図に合っているか, Fix の位置の方が合わないなら, Fix を疑って動かさない
+      Pose6 candidate = pose_at_antenna(to_pose(eskf_.pose()), sample.position.x(), sample.position.y());
+      if (!map_supports_reset(candidate))
+        continue;
+      pending_pose_ = candidate;
       gnss_rejects_ = gnss_disagree_ = 0;
       RCLCPP_INFO(this->get_logger(), "fix reset while stopped at %.2f %.2f", pending_pose_->x, pending_pose_->y);
     }
   }
+}
+
+bool Rsf3dLocalization::map_supports_reset(const Pose6& candidate)
+{
+  std::vector<Point3f> scan = build_scan(shadow_);
+  if (scan.empty())
+    return true;
+  double current = particles_.score(field_, scan, eskf_.pose(), params_.scan.sigma);
+  double moved = particles_.score(field_, scan, to_transform(candidate), params_.scan.sigma);
+  if (current < params_.alpha_threshold && moved >= current)
+    return true;
+  RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
+                       "fix reset while stopped skipped at %.2f %.2f: map agreement %.2f here, %.2f at the fix",
+                       candidate.x, candidate.y, current, moved);
+  return false;
 }
 
 std::vector<Point3f> Rsf3dLocalization::build_scan(const Transform& frame_base) const

@@ -96,6 +96,7 @@
     gnss_lever: [-0.1061, 0.1254, 0.0]
     gnss_time_offset: 0.1
     gnss_max_variance: 0.001
+    gnss_max_height_error: 2.0 # Fix の高さが地図の地面とこれより食い違えば誤った Fix として Float 扱いにする [m]. 0 以下で無効
     gnss_sigma_xy: 0.05
     gnss_sigma_z: 0.15
     gnss_gate: 30.0

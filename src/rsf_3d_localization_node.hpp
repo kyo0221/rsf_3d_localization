@@ -113,6 +113,7 @@ struct Params
   double zero_velocity_sigma, zero_yaw_rate_sigma, gravity_sigma, gravity_sigma_moving;
   double wheel_speed_sigma, wheel_speed_gate, wheel_max_speed, wheel_timeout;
   double gnss_origin_lat, gnss_origin_lon, gnss_time_offset, gnss_max_variance, gnss_sigma_xy, gnss_sigma_z, gnss_gate;
+  double gnss_max_height_error;
   double particle_fix_sigma_xy, particle_fix_sigma_z, particle_fix_outlier;
   double particle_float_sigma_xy, particle_float_sigma_z, particle_float_outlier;
   Eigen::Vector3d gnss_offset, gnss_lever;
@@ -223,6 +224,8 @@ private:
   Pose6 pose_at_antenna(Pose6 pose, double x, double y) const;
   bool wheel_fresh() const;
   void update_gnss(double t);
+  bool height_consistent(const Eigen::Vector3d& position);
+  bool map_supports_reset(const Pose6& candidate);
   void update_particles(double t);
   void weight_gnss();
   void update_from_particles(const ParticleEstimate& estimate, const ParticleEstimate& prior, double alpha);

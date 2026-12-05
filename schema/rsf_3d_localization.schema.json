@@ -586,6 +586,11 @@
           "description": "Fixes with a larger horizontal variance are ignored [m^2].",
           "default": 0.001
         },
+        "gnss_max_height_error": {
+          "type": "number",
+          "description": "Fixes whose height differs more than this from the map ground are treated as float [m]. Disabled at 0 or less.",
+          "default": 2.0
+        },
         "gnss_sigma_xy": {
           "type": "number",
           "description": "Horizontal standard deviation of a fix [m].",
@@ -814,6 +819,7 @@
         "gnss_lever",
         "gnss_time_offset",
         "gnss_max_variance",
+        "gnss_max_height_error",
         "gnss_sigma_xy",
         "gnss_sigma_z",
         "gnss_gate",
