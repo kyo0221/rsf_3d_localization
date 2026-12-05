@@ -114,7 +114,7 @@
                              0.0, 0.0, 0.0, 0.0003, 0.0, 0.0,
                              0.0, 0.0, 0.0, 0.0, 0.0003, 0.0,
                              0.0, 0.0, 0.0, 0.0, 0.0, 0.001]
-    transform_tolerance: 0.2
+    transform_tolerance: 1.0  # map->odom を先の時刻で出す秒数. PC の時計が RSF (GNSS 時刻) より進んでいても Nav2 の TF 許容 (0.3s) に収める. 大きいほど補正が遅れて届く
     publish_tf: true
     tf_timeout: 0.1
     imu_wait: 1.0
